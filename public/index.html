@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EventStream Processor</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+    
+    <nav class="navbar">
+        <div class="logo">
+            <div class="logo-icon">⚡</div>
+            <span>EventStream</span>
+        </div>
+        <div class="nav-actions">
+            <label class="toggle-switch">
+                <input type="checkbox" id="autoRefresh" onchange="toggleAutoRefresh()">
+                <span class="slider"></span>
+                <span class="label-text">Live Feed</span>
+            </label>
+            <a href="/export" target="_blank" class="btn-secondary">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                Export CSV
+            </a>
+        </div>
+    </nav>
+
+    <div class="container">
+        
+        <div class="grid">
+            
+            <div class="card ingestion-card">
+                <div class="card-header">
+                    <h3>Ingest Event</h3>
+                    <span class="badge-neutral">JSON Payload</span>
+                </div>
+                
+                <div class="editor-wrapper">
+                    <textarea id="input" spellcheck="false">{
+  "source": "client_A",
+  "payload": {
+    "metric": "clicks",
+    "amount": "120.50",
+    "timestamp": "2024-01-01"
+  }
+}</textarea>
+                </div>
+
+                <div class="controls">
+                    <label class="checkbox-container">
+                        <input type="checkbox" id="fail">
+                        <span class="checkmark"></span>
+                        Simulate Database Failure
+                    </label>
+                </div>
+
+                <button onclick="send()" class="btn-primary">
+                    <span>Inject Data</span>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+                </button>
+                
+                <div id="msg" class="status-toast">Ready</div>
+            </div>
+
+            <div class="card analytics-card">
+                <div class="card-header">
+                    <h3>Real-Time Analytics</h3>
+                    <div class="select-wrapper">
+                        <select id="clientFilter" onchange="load()">
+                            <option value="all">All Sources</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="chart-wrapper">
+                    <canvas id="metricsChart"></canvas>
+                </div>
+            </div>
+        </div>
+
+        <div class="grid-bottom">
+            <div class="card">
+                <div class="card-header">
+                    <h3>Aggregated Metrics</h3>
+                </div>
+                <div class="table-container">
+                    <table id="aggTable">
+                        <thead>
+                            <tr><th>Client Source</th><th>Metric Type</th><th>Total Volume</th><th>Count</th></tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <h3>Recent Event Stream</h3>
+                </div>
+                <div class="table-container">
+                    <table id="evtTable">
+                        <thead>
+                            <tr><th>ID</th><th>Client</th><th>Metric</th><th>Amount</th><th>Status</th></tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let chartInstance = null;
+        let refreshInterval = null;
+
+        function toggleAutoRefresh() {
+            const isChecked = document.getElementById('autoRefresh').checked;
+            if (isChecked) refreshInterval = setInterval(load, 2000);
+            else clearInterval(refreshInterval);
+        }
+
+        async function send() {
+            const raw = document.getElementById('input').value;
+            const fail = document.getElementById('fail').checked;
+            const msg = document.getElementById('msg');
+            
+            msg.className = 'status-toast processing';
+            msg.textContent = 'Processing...';
+
+            try {
+                JSON.parse(raw); // Validate
+                const res = await fetch(`/ingest?simulate_failure=${fail}`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: raw
+                });
+                const data = await res.json();
+                
+                if (res.status === 201) {
+                    msg.innerHTML = `Success &bull; Event #${data.data.timestamp.split('T')[1]}`;
+                    msg.className = "status-toast success";
+                } else if (data.status === 'ignored') {
+                    msg.textContent = "Skipped: Duplicate Event Detected";
+                    msg.className = "status-toast warning";
+                } else {
+                    msg.textContent = "Critical Error: Transaction Rolled Back";
+                    msg.className = "status-toast error";
+                }
+                load();
+            } catch (e) { 
+                msg.textContent = "Syntax Error: Invalid JSON"; 
+                msg.className = "status-toast error";
+            }
+        }
+
+        async function load() {
+            const filter = document.getElementById('clientFilter').value;
+            
+            // Aggregates
+            const aggs = await (await fetch(`/stats?client=${filter}`)).json();
+            document.querySelector('#aggTable tbody').innerHTML = aggs.length ? aggs.map(r => 
+                `<tr>
+                    <td><div class="client-badge">${r.client_id}</div></td>
+                    <td style="font-weight:500">${r.metric}</td>
+                    <td>${r.total_amount.toLocaleString()}</td>
+                    <td>${r.count}</td>
+                </tr>`
+            ).join('') : '<tr><td colspan="4" class="empty-state">No data available</td></tr>';
+
+            updateChart(aggs);
+
+            // Events
+            const evts = await (await fetch('/events')).json();
+            document.querySelector('#evtTable tbody').innerHTML = evts.length ? evts.map(r => 
+                `<tr>
+                    <td class="mono">#${r.id}</td>
+                    <td>${r.client_id}</td>
+                    <td>${r.metric}</td>
+                    <td class="mono">${r.amount}</td>
+                    <td><span class="status-pill status-${r.status}">${r.status}</span></td>
+                </tr>`
+            ).join('') : '<tr><td colspan="5" class="empty-state">No recent events</td></tr>';
+
+            updateDropdown();
+        }
+
+        function updateChart(data) {
+            const ctx = document.getElementById('metricsChart').getContext('2d');
+            const labels = data.map(d => d.client_id);
+            const values = data.map(d => d.total_amount);
+
+            if (chartInstance) chartInstance.destroy();
+            
+            // Create a gradient for the chart
+            let gradient = ctx.createLinearGradient(0, 0, 0, 400);
+            gradient.addColorStop(0, 'rgba(37, 99, 235, 0.5)');
+            gradient.addColorStop(1, 'rgba(37, 99, 235, 0.0)');
+
+            chartInstance = new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: 'Total Value',
+                        data: values,
+                        backgroundColor: gradient,
+                        borderColor: '#2563eb',
+                        borderWidth: 1,
+                        borderRadius: 4,
+                        barThickness: 40
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: {
+                        y: { grid: { borderDash: [5, 5], color: '#e5e7eb' }, beginAtZero: true },
+                        x: { grid: { display: false } }
+                    }
+                }
+            });
+        }
+
+        async function updateDropdown() {
+            const clients = await (await fetch('/clients')).json();
+            const select = document.getElementById('clientFilter');
+            const current = select.value;
+            select.innerHTML = `<option value="all">All Sources</option>` + clients.map(c => `<option value="${c}">${c}</option>`).join('');
+            if (clients.includes(current) || current === 'all') select.value = current;
+        }
+
+        load();
+    </script>
+</body>
+</html>
